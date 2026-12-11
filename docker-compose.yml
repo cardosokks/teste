@@ -5,8 +5,12 @@ services:
     expose:
       - "8000"
     environment:
-      - BUSINESS_NAME=${BUSINESS_NAME:-Minha Empresa}
+      - BUSINESS_NAME=${BUSINESS_NAME:-Barbearia Real Premise}
+      - BUSINESS_TAGLINE=${BUSINESS_TAGLINE:-}
+      - BUSINESS_ADDRESS=${BUSINESS_ADDRESS:-}
+      - INSTAGRAM_URL=${INSTAGRAM_URL:-}
       - BUSINESS_TIMEZONE=${BUSINESS_TIMEZONE:-America/Sao_Paulo}
+      - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:?defina ADMIN_PASSWORD}
       - SECRET_KEY=${SECRET_KEY:?defina SECRET_KEY}
       - EVOLUTION_API_URL=${EVOLUTION_API_URL:-}
@@ -15,9 +19,9 @@ services:
       - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
       - GOOGLE_REVIEW_URL=${GOOGLE_REVIEW_URL:-}
       - OPEN_HOUR=${OPEN_HOUR:-9}
-      - CLOSE_HOUR=${CLOSE_HOUR:-18}
+      - CLOSE_HOUR=${CLOSE_HOUR:-19}
       - SLOT_MINUTES=${SLOT_MINUTES:-30}
-      - WORK_DAYS=${WORK_DAYS:-0,1,2,3,4,5}
+      - WORK_DAYS=${WORK_DAYS:-1,2,3,4,5}
       - DATABASE_PATH=/data/app.db
       - PORT=8000
     volumes:
