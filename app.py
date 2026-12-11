@@ -815,21 +815,30 @@ def admin_page(user, csrf, message="", filters=None):
 
 # ---------------------------------------------------------------- webhook
 def extract_webhook_message(payload):
+    """Retorna (telefone, texto, jid_bruto). Suporta remoteJidAlt (LID do WhatsApp)."""
     data = payload.get("data") or payload
     if isinstance(data, list):
         data = data[0] if data else {}
     key = data.get("key") or {}
     if key.get("fromMe"):
-        return None, None
-    jid = key.get("remoteJid") or data.get("remoteJid") or ""
-    if jid.endswith("@g.us") or not jid:
-        return None, None
-    phone = normalize_phone(jid.split("@")[0])
+        return None, None, "fromMe"
+    candidates = [key.get("remoteJidAlt"), data.get("remoteJidAlt"),
+                  key.get("participantAlt"), key.get("remoteJid"),
+                  data.get("remoteJid"), key.get("participant")]
+    phone, raw_jid = None, ""
+    for jid in candidates:
+        if not jid or str(jid).endswith("@g.us"):
+            continue
+        raw_jid = raw_jid or str(jid)
+        phone = normalize_phone(str(jid).split("@")[0].split(":")[0])
+        if phone:
+            raw_jid = str(jid)
+            break
     message = data.get("message") or {}
     text = (message.get("conversation")
             or (message.get("extendedTextMessage") or {}).get("text")
             or data.get("text") or "")
-    return phone, text.strip()
+    return phone, text.strip(), raw_jid
 
 def handle_whatsapp_reply(phone, text):
     normalized = re.sub(r"[^a-z0-9 ]", "", text.lower()).strip()
@@ -837,21 +846,36 @@ def handle_whatsapp_reply(phone, text):
         with DB_LOCK, db() as conn:
             conn.execute("INSERT OR REPLACE INTO opt_outs(phone,created_at) VALUES(?,?)",
                          (phone, now().isoformat()))
+        log_message(None, phone, "webhook", "opt_out", text[:100])
         return
     if normalized in ("1", "confirmar", "confirmo", "sim"):
         new_status, reply = "confirmed", "Perfeito, horário confirmado! Até lá ✅"
     elif normalized in ("2", "cancelar", "cancelo", "nao"):
         new_status, reply = "cancelled", "Horário cancelado. Quando quiser, é só agendar de novo pelo link."
     else:
+        log_message(None, phone, "webhook", "ignored", text[:100])
         return
     with DB_LOCK, db() as conn:
         appt = conn.execute(
             "SELECT * FROM appointments WHERE phone=? AND status IN ('pending','confirmed')"
             " AND starts_at>? ORDER BY starts_at LIMIT 1", (phone, now().isoformat())).fetchone()
+        if not appt:
+            # tolera diferença do 9º dígito: compara os últimos 8 dígitos
+            suffix = phone[-8:]
+            appt = conn.execute(
+                "SELECT * FROM appointments WHERE phone LIKE ?"
+                " AND status IN ('pending','confirmed') AND starts_at>?"
+                " ORDER BY starts_at LIMIT 1", ("%" + suffix, now().isoformat())).fetchone()
         if appt:
             conn.execute("UPDATE appointments SET status=? WHERE id=?", (new_status, appt["id"]))
     if appt:
-        send_whatsapp(phone, reply, "reply", appt["id"])
+        log_message(appt["id"], phone, "webhook", new_status, text[:100])
+        send_whatsapp(appt["phone"], reply, "reply", appt["id"])
+    else:
+        log_message(None, phone, "webhook", "no_match",
+                    f"resposta '{text[:50]}' sem agendamento futuro para este número")
+        send_whatsapp(phone, "Não encontrei um agendamento futuro para este número. "
+                             "Se você agendou com outro telefone, responda por ele.", "reply")
 
 # ---------------------------------------------------------------- HTTP
 class Handler(BaseHTTPRequestHandler):
@@ -951,15 +975,20 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/webhook/evolution" or parsed.path.startswith("/webhook/evolution/"):
             provided = (query.get("secret", "") or self.headers.get("x-webhook-secret", "")).split("/")[0]
             if WEBHOOK_SECRET and not hmac.compare_digest(provided, WEBHOOK_SECRET):
+                log_message(None, "", "webhook", "bad_secret", "segredo do webhook não confere")
                 return self.send_json({"ok": False}, 403)
             length = int(self.headers.get("Content-Length") or 0)
             try:
                 payload = json.loads(self.rfile.read(min(length, 500_000)) or b"{}")
             except json.JSONDecodeError:
                 return self.send_json({"ok": False}, 400)
-            phone, text = extract_webhook_message(payload)
+            phone, text, raw_jid = extract_webhook_message(payload)
             if phone and text:
+                log_message(None, phone, "webhook", "received", text[:100])
                 threading.Thread(target=handle_whatsapp_reply, args=(phone, text), daemon=True).start()
+            elif raw_jid != "fromMe":
+                log_message(None, phone or "", "webhook", "unparsed",
+                            f"jid={raw_jid} evento={payload.get('event', '')}")
             return self.send_json({"ok": True})
 
         form = self.form()
