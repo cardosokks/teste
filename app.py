@@ -192,6 +192,18 @@ def is_opted_out(phone):
     with db() as conn:
         return conn.execute("SELECT 1 FROM opt_outs WHERE phone=?", (phone,)).fetchone() is not None
 
+def evo_headers(extra=None):
+    # User-Agent de navegador: sem isso, Cloudflare na frente da Evolution
+    # bloqueia o Python com "HTTP 403: error code: 1010".
+    headers = {
+        "apikey": EVO_KEY,
+        "Accept": "application/json",
+        "User-Agent": ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+    }
+    headers.update(extra or {})
+    return headers
+
 def send_whatsapp(phone, text, kind="message", appointment_id=None):
     if is_opted_out(phone):
         log_message(appointment_id, phone, kind, "opt_out")
@@ -202,8 +214,8 @@ def send_whatsapp(phone, text, kind="message", appointment_id=None):
         return True
     url = f"{EVO_URL}/message/sendText/{urllib.parse.quote(EVO_INSTANCE)}"
     payload = json.dumps({"number": phone, "text": text, "delay": 1200, "linkPreview": False}).encode()
-    req = urllib.request.Request(url, data=payload, method="POST", headers={
-        "Content-Type": "application/json", "apikey": EVO_KEY})
+    req = urllib.request.Request(url, data=payload, method="POST",
+                                 headers=evo_headers({"Content-Type": "application/json"}))
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             body = resp.read().decode(errors="replace")
@@ -223,7 +235,7 @@ def evo_diagnostic():
     if not (EVO_URL and EVO_KEY and EVO_INSTANCE):
         return "Evolution não configurada (faltam URL, apikey ou instância)."
     url = f"{EVO_URL}/instance/connectionState/{urllib.parse.quote(EVO_INSTANCE)}"
-    req = urllib.request.Request(url, headers={"apikey": EVO_KEY})
+    req = urllib.request.Request(url, headers=evo_headers())
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode(errors="replace") or "{}")
@@ -231,7 +243,8 @@ def evo_diagnostic():
         return f"Evolution respondeu: instância '{EVO_INSTANCE}' está '{state}'."
     except urllib.error.HTTPError as exc:
         body = exc.read().decode(errors="replace")[:300]
-        hint = " Apikey provavelmente errada." if exc.code in (401, 403) else \
+        hint = " Cloudflare bloqueou a requisição (error 1010)." if "1010" in body else \
+               " Apikey provavelmente errada." if exc.code in (401, 403) else \
                " Instância provavelmente não existe com esse nome." if exc.code == 404 else ""
         return f"Evolution respondeu HTTP {exc.code}: {body}.{hint}"
     except Exception as exc:
