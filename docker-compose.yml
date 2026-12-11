@@ -1,0 +1,27 @@
+services:
+  agenda:
+    build: .
+    restart: unless-stopped
+    expose:
+      - "8000"
+    environment:
+      - BUSINESS_NAME=${BUSINESS_NAME:-Minha Empresa}
+      - BUSINESS_TIMEZONE=${BUSINESS_TIMEZONE:-America/Sao_Paulo}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:?defina ADMIN_PASSWORD}
+      - SECRET_KEY=${SECRET_KEY:?defina SECRET_KEY}
+      - EVOLUTION_API_URL=${EVOLUTION_API_URL:-}
+      - EVOLUTION_API_KEY=${EVOLUTION_API_KEY:-}
+      - EVOLUTION_INSTANCE=${EVOLUTION_INSTANCE:-}
+      - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
+      - GOOGLE_REVIEW_URL=${GOOGLE_REVIEW_URL:-}
+      - OPEN_HOUR=${OPEN_HOUR:-9}
+      - CLOSE_HOUR=${CLOSE_HOUR:-18}
+      - SLOT_MINUTES=${SLOT_MINUTES:-30}
+      - WORK_DAYS=${WORK_DAYS:-0,1,2,3,4,5}
+      - DATABASE_PATH=/data/app.db
+      - PORT=8000
+    volumes:
+      - agenda_data:/data
+
+volumes:
+  agenda_data:
