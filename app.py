@@ -210,10 +210,33 @@ def send_whatsapp(phone, text, kind="message", appointment_id=None):
         log_message(appointment_id, phone, kind, "sent", body[:200])
         return True
     except Exception as exc:
-        detail = exc.read().decode(errors="replace")[:300] if isinstance(exc, urllib.error.HTTPError) else str(exc)
+        if isinstance(exc, urllib.error.HTTPError):
+            detail = f"HTTP {exc.code}: {exc.read().decode(errors='replace')[:300]}"
+        else:
+            detail = f"{type(exc).__name__}: {exc}"
         print(f"[whatsapp] falha para {phone}: {detail}")
         log_message(appointment_id, phone, kind, "error", detail)
         return False
+
+def evo_diagnostic():
+    """Consulta o estado da instância na Evolution (sem expor a apikey)."""
+    if not (EVO_URL and EVO_KEY and EVO_INSTANCE):
+        return "Evolution não configurada (faltam URL, apikey ou instância)."
+    url = f"{EVO_URL}/instance/connectionState/{urllib.parse.quote(EVO_INSTANCE)}"
+    req = urllib.request.Request(url, headers={"apikey": EVO_KEY})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode(errors="replace") or "{}")
+        state = (data.get("instance") or {}).get("state") or data.get("state") or str(data)[:200]
+        return f"Evolution respondeu: instância '{EVO_INSTANCE}' está '{state}'."
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode(errors="replace")[:300]
+        hint = " Apikey provavelmente errada." if exc.code in (401, 403) else \
+               " Instância provavelmente não existe com esse nome." if exc.code == 404 else ""
+        return f"Evolution respondeu HTTP {exc.code}: {body}.{hint}"
+    except Exception as exc:
+        return (f"Não consegui alcançar a Evolution em {EVO_URL} ({type(exc).__name__}: {exc}). "
+                f"Se ela roda na mesma VPS, tente a URL interna do Docker/Coolify.")
 
 def _with_barber(appt):
     return f" com {appt['barber_name']}" if appt["barber_name"] else ""
@@ -661,7 +684,9 @@ def admin_page(user, csrf, message="", filters=None):
             or "<tr><td colspan='4' class='muted'>Nenhum cliente ainda.</td></tr>"
         log_rows = "".join(
             f"<tr><td>{esc(l['created_at'][:16].replace('T', ' '))}</td><td>{esc(l['kind'])}</td>"
-            f"<td>{esc(l['phone'])}</td><td>{esc(l['status'])}</td></tr>" for l in logs)
+            f"<td>{esc(l['phone'])}</td><td>{esc(l['status'])}</td>"
+            f"<td class='muted' style='word-break:break-word;max-width:340px'>{esc(l['detail'])}</td></tr>"
+            for l in logs)
         evo_state = "configurada" if (EVO_URL and EVO_KEY and EVO_INSTANCE and not DRY_RUN) else "modo demonstração (não envia)"
         admin_sections = f"""
     <section class="card"><h2>Serviços</h2>
@@ -713,7 +738,12 @@ def admin_page(user, csrf, message="", filters=None):
       <tr><th>Nome</th><th>WhatsApp</th><th>Visitas concluídas</th><th>Último agendamento</th></tr>
       {client_rows}</table></div></section>
     <section class="card"><h2>WhatsApp</h2>
-      <p class="muted">Evolution API: <b>{evo_state}</b> · lembretes automáticos 24h e 2h antes.</p>
+      <p class="muted">Evolution API: <b>{evo_state}</b> · lembretes automáticos 24h e 2h antes.<br>
+      URL: <b>{esc(EVO_URL or '—')}</b> · Instância: <b>{esc(EVO_INSTANCE or '—')}</b> ·
+      Apikey: <b>{'definida (' + str(len(EVO_KEY)) + ' caracteres)' if EVO_KEY else 'não definida'}</b></p>
+      <form method="post" action="/admin/evo-check" style="display:inline">{hidden()}
+        <button class="btn ghost">Diagnosticar conexão com a Evolution</button>
+      </form>
       <form method="post" action="/admin/test">{hidden()}
         <label>Seu número (com DDD)</label><input name="phone" required>
         <button class="btn" style="margin-top:14px">Enviar mensagem de teste</button>
@@ -955,7 +985,7 @@ class Handler(BaseHTTPRequestHandler):
             admin_only = parsed.path in ("/admin/service", "/admin/service/toggle", "/admin/barber",
                                          "/admin/barber/toggle", "/admin/block", "/admin/block/delete",
                                          "/admin/user", "/admin/user/toggle", "/admin/user/reset",
-                                         "/admin/test")
+                                         "/admin/test", "/admin/evo-check")
             user, _ = self.require_user(form, admin_only=admin_only)
             if not user:
                 return
@@ -1074,6 +1104,8 @@ class Handler(BaseHTTPRequestHandler):
                     conn.execute("UPDATE users SET password_hash=? WHERE id=?",
                                  (hash_password(form["password"]), form.get("id")))
                 return msg("Senha redefinida.")
+            if parsed.path == "/admin/evo-check":
+                return msg(evo_diagnostic())
             if parsed.path == "/admin/test":
                 phone = normalize_phone(form.get("phone", ""))
                 if not phone:
